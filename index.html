@@ -155,6 +155,24 @@ label.f.gmonly textarea { border-color: rgba(140, 42, 28, .45); background: #fff
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
+<style>
+.timebar { position: absolute; left: 50%; transform: translateX(-50%); bottom: 26px; z-index: 900; width: min(600px, calc(100vw - 24px)); background: var(--vellum); border: 1px solid #8a6f4c; border-radius: 4px; box-shadow: 0 2px 8px rgba(40,25,10,.3); padding: 6px 10px; }
+.timebar[hidden] { display: none; }
+.timebar .trow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+.timebar button { background: #fffdf6; border: 1px solid #b59f7e; border-radius: 3px; min-height: 30px; padding: 2px 9px; color: var(--ink); font: inherit; cursor: pointer; }
+.timebar strong { min-width: 9.5em; text-align: center; font-size: 17px; }
+.timebar input { width: 100%; accent-color: var(--ink); }
+.timebar .hint { text-align: center; }
+body.has-time #toast { bottom: 140px; }
+@media (max-width: 720px) { body.has-time .panel.on ~ .timebar, body.has-time .timebar { bottom: 20px; } }
+.pin-wrap.changed svg.pin { filter: drop-shadow(0 0 5px #ffb300) drop-shadow(0 0 3px #ffb300); }
+@media (min-width: 721px) { body:has(.panel.on) .timebar { left: calc(50% + 195px); width: min(600px, calc(100vw - 430px)); } }
+@media (max-width: 720px) { body:has(.panel.on) .timebar { display: none; } }
+.ev { border-bottom: 1px solid #c9b491; padding: 8px 0; }
+.ev.past { opacity: .6; }
+.ev.now { background: #f3e2b5; }
+.ev p { margin: 4px 0; }
+</style>
 </head>
 <body>
 <div id="map" aria-label="Carte de l'Europe vers 1220"></div>
@@ -183,6 +201,11 @@ label.f.gmonly textarea { border-color: rgba(140, 42, 28, .45); background: #fff
   <button class="tool gmtool" id="bBackup" type="button" title="Sauvegarder ou importer les lieux" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg><span>Sauvegarde</span></button>
 </nav>
 
+<div class="timebar" id="timebar" hidden>
+  <div class="trow"><button type="button" id="tPrev" title="Changement précédent">⏮</button><button type="button" id="tBack" title="Saison précédente">◀</button><strong id="tLabel"></strong><button type="button" id="tFwd" title="Saison suivante">▶</button><button type="button" id="tNext" title="Changement suivant">⏭</button><button type="button" id="tChrono">Chronologie</button><button type="button" id="tStarts">Départs</button></div>
+  <input id="tRange" type="range" step="1" aria-label="Date de la carte">
+  <div id="tNow" class="hint"></div>
+</div>
 <aside class="panel" id="panel" aria-live="polite">
   <header><h2 id="pTitle"></h2><button class="close" id="pClose" type="button" aria-label="Fermer">×</button></header>
   <div class="body" id="pBody"></div>
@@ -245,6 +268,151 @@ const S = {
   draft: null,            // {marker, lat, lng}
   db: null
 };
+
+// ---------------------------------------------------------------- time
+const LS_PACK = "europa1220.pack.v1", LS_TIME = "europa1220.time.v1";
+const SEASONS = ["Hiver", "Printemps", "Été", "Automne"];
+const tkey = (d) => { const m = /^(\d{4})-([0-3])$/.exec(String(d)); return m ? +m[1] * 4 + +m[2] : 0; };
+const tlabel = (k) => `${SEASONS[k % 4]} ${Math.floor(k / 4)}`;
+const TMIN = 1196 * 4, TMAX = 1275 * 4 + 3;
+let T = Math.min(TMAX, Math.max(TMIN, +lsGet(LS_TIME, 1220 * 4 + 1) || 1220 * 4 + 1));
+const arrOf = (v, n) => Array.isArray(v) ? v.slice(0, n) : [];
+const cleanStates = (v) => arrOf(v, 80).filter((e) => e && tkey(e.de)).map((e) => ({ de: String(e.de), desc: clean(e.desc, 4000), mj: clean(e.mj, 4000), src: clean(e.src, 300), moi: !!e.moi, supprime: !!e.supprime, accroches: arrOf(e.accroches, 20).map((a) => ({ o: a?.o === "canon" ? "canon" : "inv", t: clean(a?.t, 600) })) })).sort((a, b) => tkey(a.de) - tkey(b.de));
+const cleanPack = (v) => ({
+  events: arrOf(v?.events, 2000).filter((e) => e && tkey(e.date)).map((e) => ({ id: String(e.id || e.date + e.titre), moi: !!e.moi, supprime: !!e.supprime, date: String(e.date), titre: clean(e.titre, 200), texte: clean(e.texte, 1000), src: clean(e.src, 200), lieux: arrOf(e.lieux, 20).map(String) })),
+  departs: arrOf(v?.departs, 200).filter((d) => d && tkey(d.date)).map((d) => ({ date: String(d.date), lieu: String(d.lieu || ""), titre: clean(d.titre, 200), pitch: clean(d.pitch, 1000), patron: clean(d.patron, 500), pj: clean(d.pj, 500), scenes: arrOf(d.scenes, 12).map((x) => clean(x, 600)) }))
+});
+const PACK = cleanPack(lsGet(LS_PACK, {}));
+function mergePack(raw) {
+  const n = cleanPack(raw);
+  for (const [key, list] of Object.entries(n)) {
+    const idOf = (x) => x.id || x.date + x.titre;
+    const m = new Map(PACK[key].map((x) => [idOf(x), x]));
+    for (const x of list) if (!m.get(idOf(x))?.moi) m.set(idOf(x), x);
+    PACK[key] = [...m.values()].sort((a, b) => tkey(a.date) - tkey(b.date));
+  }
+  lsSet(LS_PACK, PACK); updateTimeBar();
+}
+function stateAt(p, k) { let out = null; for (const e of live(p)) if (tkey(e.de) <= k) out = e; return out; }
+function shownDesc(p) { return [stateAt(p, T)?.desc, p.desc].filter(Boolean).join("\n\n"); }
+function stateNodes(p, st) {
+  const out = [];
+  if (!st) out.push(el("p", { class: "hint", text: "Rien de décrit à cette date." }));
+  else {
+    const box = el("div", { class: "secret" }, el("h3", { text: `Depuis ${tlabel(tkey(st.de)).toLowerCase()}` }));
+    if (st.mj) box.append(el("p", { text: st.mj }));
+    for (const a of st.accroches) box.append(el("p", {}, el("strong", { text: a.o === "canon" ? "Accroche (d'après le livre) : " : "Accroche (invention) : " }), a.t));
+    if (st.src) box.append(el("p", { class: "hint", text: "Source : " + st.src }));
+    out.push(box);
+  }
+  const actions = el("div", { class: "actions" }, el("button", { type: "button", class: "btn main", text: "Nouvelle évolution", onclick: () => editState(p.id, null) }));
+  if (st) actions.append(el("button", { type: "button", class: "btn", text: "Modifier celle-ci", onclick: () => editState(p.id, st.de) }));
+  out.push(actions);
+  if (live(p).length) out.push(el("h3", { class: "sec-title", text: "Évolution du lieu" }), el("div", { class: "results" }, ...live(p).map((e) => el("button", { type: "button", onclick: () => { setTime(tkey(e.de)); showPlace(p.id, false); } }, e === st ? "▸ " + tlabel(tkey(e.de)) : tlabel(tkey(e.de))))));
+  return out;
+}
+function setTime(k) {
+  T = Math.min(TMAX, Math.max(TMIN, k)); lsSet(LS_TIME, T); renderPlaces();
+  if (S.selected && !S.editing && S.panelKind === "place") showPlace(S.selected, false);
+  else if (S.panelKind === "chrono" && $("panel").classList.contains("on")) showChrono();
+}
+const changeDates = () => [...new Set([...liveEvents().map((e) => tkey(e.date)), ...[...S.places.values()].flatMap((p) => live(p).map((e) => tkey(e.de)))])].sort((a, b) => a - b);
+function updateTimeBar() {
+  const bar = $("timebar"); if (!bar) return;
+  const on = S.isGM && !S.preview && changeDates().length > 0;
+  bar.hidden = !on; document.body.classList.toggle("has-time", on);
+  if (!on) return;
+  $("tRange").value = T; $("tLabel").textContent = tlabel(T);
+  const now = liveEvents().filter((e) => tkey(e.date) === T).map((e) => e.titre);
+  $("tNow").textContent = now.join(" · ");
+}
+const live = (p) => (p.etats || []).filter((e) => !e.supprime);
+const liveEvents = () => PACK.events.filter((e) => !e.supprime);
+function mergeStates(mine, theirs) {
+  const m = new Map((mine || []).map((e) => [e.de, e]));
+  for (const e of cleanStates(theirs)) if (!m.get(e.de)?.moi) m.set(e.de, e);
+  return [...m.values()];
+}
+function dateFields(k) {
+  const season = el("select", { id: "fSeason" }, ...SEASONS.map((n, i) => { const o = el("option", { value: i, text: n }); if (i === k % 4) o.selected = true; return o; }));
+  const year = el("input", { id: "fYear", type: "number", min: "1196", max: "1275", required: true, value: Math.floor(k / 4) });
+  return { nodes: [el("label", { class: "f", for: "fSeason" }, "Saison", season), el("label", { class: "f", for: "fYear" }, "Année", year)], get: () => `${year.value}-${season.value}` };
+}
+const field = (id, label, value, tag = "textarea") => { const i = el(tag, { id, maxlength: "4000" }); i.value = value || ""; return [el("label", { class: "f", for: id }, label, i), i]; };
+function formPanel(title, nodes, onSave, onCancel, onDelete) {
+  S.editing = true; S.panelKind = "edit";
+  const msg = el("p", { class: "hint" });
+  const actions = el("div", { class: "actions" }, el("button", { class: "btn main", type: "submit", text: "Enregistrer" }), el("button", { class: "btn", type: "button", text: "Annuler", onclick: () => { S.editing = false; onCancel(); } }));
+  if (onDelete) {
+    let armed = false;
+    actions.append(el("button", { class: "btn danger", type: "button", text: "Supprimer", onclick: (e) => { if (!armed) { armed = true; e.target.textContent = "Confirmer la suppression"; } else { S.editing = false; onDelete(); } } }));
+  }
+  const form = el("form", { style: "display:flex;flex-direction:column;gap:14px" }, ...nodes, msg, actions);
+  form.addEventListener("submit", async (e) => { e.preventDefault(); const err = await onSave(); if (err) msg.textContent = err; });
+  openPanel(title, [form]);
+}
+function editState(id, de) {
+  const p = S.places.get(id); if (!p) return;
+  const old = live(p).find((e) => e.de === de);
+  const base = old || stateAt(p, T);
+  const date = dateFields(old ? tkey(old.de) : T);
+  const [lDesc, fDesc] = field("fEDesc", "Ce que les joueurs peuvent lire", base?.desc);
+  const [lMj, fMj] = field("fEMj", "Secrets du MJ", old?.mj);
+  const [lHooks, fHooks] = field("fEHooks", "Accroches, une par ligne (commence par « livre: » si elle vient d'un livre)", old?.accroches.map((a) => (a.o === "canon" ? "livre: " : "") + a.t).join("\n"));
+  const [lSrc, fSrc] = field("fESrc", "Source", old?.src, "input");
+  const back = () => showPlace(id, false);
+  const commit = async (etats, k) => { S.editing = false; if (k) { T = k; lsSet(LS_TIME, T); } await savePlace({ ...S.places.get(id), etats }); showPlace(id, false); };
+  formPanel(`${p.name} : ${old ? "modifier" : "nouvelle évolution"}`, [...date.nodes, lDesc, lMj, lHooks, lSrc], async () => {
+    const when = date.get(), k = tkey(when);
+    if (!k || k < TMIN || k > TMAX) return "Choisis une année entre 1196 et 1275.";
+    if (live(p).some((e) => e.de === when && e !== old)) return "Ce lieu a déjà une évolution à cette saison. Modifie-la plutôt.";
+    const accroches = fHooks.value.split("\n").map((x) => x.trim()).filter(Boolean).map((x) => /^livre\s*:/i.test(x) ? { o: "canon", t: x.replace(/^livre\s*:\s*/i, "") } : { o: "inv", t: x });
+    const etats = p.etats.filter((e) => e.de !== when && e.de !== old?.de);
+    if (old && old.de !== when) etats.push({ de: old.de, moi: true, supprime: true });
+    etats.push({ de: when, desc: fDesc.value.trim(), mj: fMj.value.trim(), src: fSrc.value.trim(), accroches, moi: true });
+    await commit(etats, k);
+  }, back, old ? () => commit([...p.etats.filter((e) => e.de !== old.de), { de: old.de, moi: true, supprime: true }]) : null);
+}
+function editEvent(ev) {
+  S.selected = null;
+  const date = dateFields(ev ? tkey(ev.date) : T);
+  const [lTitle, fTitle] = field("fVTitle", "Titre", ev?.titre, "input");
+  const [lText, fText] = field("fVText", "Ce qui se passe", ev?.texte);
+  const [lSrc, fSrc] = field("fVSrc", "Source", ev?.src, "input");
+  const places = el("select", { id: "fVPlaces", multiple: true, size: "8" }, ...[...S.places.values()].sort((a, b) => a.name.localeCompare(b.name, "fr")).map((p) => { const o = el("option", { value: p.id, text: p.name }); if (ev?.lieux.includes(p.id)) o.selected = true; return o; }));
+  const put = (entry) => { const i = PACK.events.findIndex((x) => x.id === entry.id); if (i < 0) PACK.events.push(entry); else PACK.events[i] = entry; PACK.events.sort((a, b) => tkey(a.date) - tkey(b.date)); lsSet(LS_PACK, PACK); S.editing = false; updateTimeBar(); showChrono(); };
+  formPanel(ev ? "Modifier l'événement" : "Nouvel événement", [...date.nodes, lTitle, lText, lSrc, el("label", { class: "f", for: "fVPlaces" }, "Lieux concernés", places)], async () => {
+    const when = date.get(), k = tkey(when);
+    if (!k || k < TMIN || k > TMAX) return "Choisis une année entre 1196 et 1275.";
+    if (!fTitle.value.trim()) return "Donne un titre à l'événement.";
+    put({ id: ev?.id || newId(), moi: true, supprime: false, date: when, titre: fTitle.value.trim(), texte: fText.value.trim(), src: fSrc.value.trim(), lieux: [...places.selectedOptions].map((o) => o.value) });
+  }, showChrono, ev ? () => put({ ...ev, moi: true, supprime: true }) : null);
+}
+function goPlace(id) { const p = S.places.get(id); if (p) showPlace(id); }
+function showChrono() {
+  S.selected = null; S.editing = false; S.panelKind = "chrono";
+  const list = el("div", {});
+  for (const e of liveEvents()) {
+    const k = tkey(e.date);
+    const box = el("div", { class: "ev" + (k === T ? " now" : k < T ? " past" : "") },
+      el("button", { type: "button", class: "btn", text: tlabel(k), onclick: () => setTime(k) }),
+      el("p", {}, el("strong", { text: e.titre }), e.texte ? " : " + e.texte : ""), el("p", { class: "hint", text: e.src }));
+    for (const id of e.lieux) if (S.places.has(id)) box.append(el("button", { type: "button", class: "btn", text: S.places.get(id).name, onclick: () => { setTime(k); goPlace(id); } }));
+    box.append(el("button", { type: "button", class: "btn", text: "Modifier", onclick: () => editEvent(e) }));
+    list.append(box);
+  }
+  openPanel("Chronologie", [el("button", { type: "button", class: "btn main", text: "Ajouter un événement", onclick: () => editEvent(null) }), liveEvents().length ? list : el("p", { class: "hint", text: "Aucun événement pour l'instant." })]);
+  list.querySelector(".now")?.scrollIntoView({ block: "center" });
+}
+function showStarts() {
+  S.selected = null; S.editing = false; S.panelKind = "starts";
+  const nodes = PACK.departs.map((d) => el("div", { class: "ev" },
+    el("h3", { class: "sec-title", text: `${tlabel(tkey(d.date))} · ${d.titre}` }), el("p", { text: d.pitch }),
+    el("p", {}, el("strong", { text: "Mage PNJ : " }), d.patron), el("p", {}, el("strong", { text: "Joueurs : " }), d.pj),
+    el("ol", {}, ...d.scenes.map((x) => el("li", { text: x }))),
+    el("button", { type: "button", class: "btn main", text: "Placer la carte ici", onclick: () => { setTime(tkey(d.date)); goPlace(d.lieu); } })));
+  openPanel("Départs possibles", nodes.length ? nodes : [el("p", { class: "hint", text: "Importe un pack dans Sauvegarde." })]);
+}
 
 // ---------------------------------------------------------------- map
 const map = L.map("map", {
@@ -433,10 +601,12 @@ function renderPlaces() {
       m.addTo(map); S.markers.set(id, m);
     } else { m.setLatLng([p.lat, p.lng]); m.setIcon(icon); }
     const nameEl = m.getElement()?.querySelector(".pin-name"); if (nameEl) nameEl.textContent = p.name;
+    m.getElement()?.classList.toggle("changed", S.isGM && !S.preview && live(p).some((e, i) => i > 0 && tkey(e.de) === T));
     if (m.dragging) { (S.isGM && !S.preview && S.selected === id && S.editing) ? m.dragging.enable() : m.dragging.disable(); }
     m.setZIndexOffset(S.selected === id ? 1000 : 0);
   }
   updateModeLine();
+  updateTimeBar();
 }
 
 // ---------------------------------------------------------------- storage
@@ -475,6 +645,7 @@ function sanitize(p) {
   return {
     id: clean(p.id, 60), name: clean(p.name, 120) || "Sans nom", type: typeOf(p.type),
     lat: +p.lat || 0, lng: +p.lng || 0, desc: clean(p.desc, 4000), notes: clean(p.notes, 4000), visible: !!p.visible,
+    etats: cleanStates(p.etats),
     updatedAt: +p.updatedAt || 0
   };
 }
@@ -493,7 +664,7 @@ function subscribeShared() {
   }, (e) => { clearTimeout(loadTimer); S.loadNote = "Lieux indisponibles pour le moment."; updateModeLine(); });
 }
 
-function publicView(p) { return { name: p.name, type: p.type, lat: p.lat, lng: p.lng, desc: p.desc, updatedAt: p.updatedAt }; }
+function publicView(p) { return { name: p.name, type: p.type, lat: p.lat, lng: p.lng, desc: shownDesc(p), updatedAt: p.updatedAt }; }
 
 async function savePlace(p) {
   p = sanitize({ ...p, updatedAt: Date.now() });
@@ -565,7 +736,9 @@ function showPlace(id, pan = true) {
   const meta = el("div", { class: "meta" }, typeChip(p.type));
   if (gm) meta.append(el("span", { class: "chip " + (p.visible ? "" : "gm"), text: p.visible ? "Visible par les joueurs" : "Caché aux joueurs" }));
   const nodes = [meta];
-  nodes.push(p.desc ? el("p", { class: "desc", text: p.desc }) : el("p", { class: "desc empty", text: gm ? "Pas encore de description pour les joueurs." : "Aucune description." }));
+  const desc = shownDesc(p), st = gm ? stateAt(p, T) : null;
+  nodes.push(desc ? el("p", { class: "desc", text: desc }) : el("p", { class: "desc empty", text: gm ? "Pas encore de description pour les joueurs." : "Aucune description." }));
+  if (gm) nodes.push(...stateNodes(p, st));
   if (gm && p.notes) nodes.push(el("div", { class: "secret" }, el("h3", { text: "Notes du MJ" }), el("p", { text: p.notes })));
   nodes.push(el("div", { class: "coords", text: fmtCoord(p.lat, p.lng) }));
   if (gm) {
@@ -721,13 +894,13 @@ $("bSearch").onclick = () => {
 
 // ---------------------------------------------------------------- backup
 $("bBackup").onclick = () => {
-  const data = JSON.stringify([...S.places.values()], null, 1);
+  const data = JSON.stringify({ format: "europa-pack", version: 1, places: [...S.places.values()], events: PACK.events, departs: PACK.departs }, null, 1);
   const ta = el("textarea", { id: "bk", readonly: true }); ta.value = data;
   const imp = el("textarea", { id: "imp", placeholder: "Colle ici une sauvegarde pour l'importer." });
   const file = el("input", { id: "impFile", type: "file", accept: ".json,application/json,text/plain" });
   file.onchange = async () => { const f = file.files[0]; if (f) imp.value = await f.text(); };
   const status = el("p", { class: "hint" });
-  const players = JSON.stringify([...S.places.values()].filter((p) => p.visible).map((p) => ({ id: p.id, name: p.name, type: p.type, lat: +p.lat.toFixed(5), lng: +p.lng.toFixed(5), desc: p.desc })), null, 1);
+  const players = JSON.stringify([...S.places.values()].filter((p) => p.visible).map((p) => ({ id: p.id, name: p.name, type: p.type, lat: +p.lat.toFixed(5), lng: +p.lng.toFixed(5), desc: shownDesc(p) })), null, 1);
   const nPl = [...S.places.values()].filter((p) => p.visible).length;
   const pstatus = el("p", { class: "hint" });
   const dlBtn = el("button", { class: "btn", type: "button", text: "Télécharger places.json", hidden: true, onclick: async () => {
@@ -753,14 +926,24 @@ $("bBackup").onclick = () => {
     el("label", { class: "f", for: "imp" }, "Texte de sauvegarde", imp),
     el("label", { class: "f", for: "impFile" }, "ou un fichier .json", file),
     el("div", { class: "actions" }, el("button", { class: "btn main", type: "button", text: "Importer et fusionner", onclick: async (e) => {
-      let arr; try { arr = JSON.parse(imp.value); if (!Array.isArray(arr)) throw 0; } catch { status.textContent = "Ce texte n'est pas une sauvegarde valide."; return; }
+      let arr, pack; try { pack = JSON.parse(imp.value); arr = Array.isArray(pack) ? pack : pack.places; if (!Array.isArray(arr)) throw 0; } catch { status.textContent = "Ce texte n'est pas une sauvegarde valide."; return; }
       e.target.disabled = true; let n = 0;
-      for (const raw of arr.slice(0, 2000)) { if (!raw || raw.lat == null || raw.lng == null) continue; const p = sanitize({ ...raw, id: raw.id || newId() }); if (await savePlace(p)) n++; status.textContent = `${n} lieu(x) importé(s)…`; }
-      status.textContent = `${n} lieu(x) importé(s).`; e.target.disabled = false;
+      for (const raw of arr.slice(0, 2000)) { if (!raw || raw.lat == null || raw.lng == null) continue; const old = raw.id && S.places.get(raw.id); const p = sanitize({ ...raw, id: raw.id || newId(), ...(old ? { name: old.name, type: old.type, lat: old.lat, lng: old.lng, visible: old.visible, notes: old.notes || raw.notes, desc: old.desc || raw.desc, etats: mergeStates(old.etats, raw.etats) } : {}) }); if (await savePlace(p)) n++; status.textContent = `${n} lieu(x) importé(s)…`; }
+      if (!Array.isArray(pack)) mergePack(pack); status.textContent = `${n} lieu(x) importé(s), ${PACK.events.length} événement(s), ${PACK.departs.length} départ(s).`; e.target.disabled = false;
     } })),
     status
   ]);
 };
+
+// ---------------------------------------------------------------- time bar
+$("tRange").min = TMIN; $("tRange").max = TMAX;
+$("tRange").oninput = (e) => setTime(+e.target.value);
+$("tBack").onclick = () => setTime(T - 1);
+$("tFwd").onclick = () => setTime(T + 1);
+$("tPrev").onclick = () => { const d = changeDates().filter((k) => k < T).pop(); if (d) setTime(d); };
+$("tNext").onclick = () => { const d = changeDates().find((k) => k > T); if (d) setTime(d); };
+$("tChrono").onclick = showChrono;
+$("tStarts").onclick = showStarts;
 
 // ---------------------------------------------------------------- go
 loadBase().catch((e) => { $("loading").textContent = "La carte n'a pas pu se charger. Recharge la page."; console.error(e); });
