@@ -897,7 +897,7 @@ $("bBackup").onclick = () => {
   const data = JSON.stringify({ format: "europa-pack", version: 1, places: [...S.places.values()], events: PACK.events, departs: PACK.departs }, null, 1);
   const ta = el("textarea", { id: "bk", readonly: true }); ta.value = data;
   const imp = el("textarea", { id: "imp", placeholder: "Colle ici une sauvegarde pour l'importer." });
-  const file = el("input", { id: "impFile", type: "file", accept: ".json,application/json,text/plain" });
+  const file = el("input", { id: "impFile", type: "file" });
   file.onchange = async () => { const f = file.files[0]; if (f) imp.value = await f.text(); };
   const status = el("p", { class: "hint" });
   const players = JSON.stringify([...S.places.values()].filter((p) => p.visible).map((p) => ({ id: p.id, name: p.name, type: p.type, lat: +p.lat.toFixed(5), lng: +p.lng.toFixed(5), desc: shownDesc(p) })), null, 1);
